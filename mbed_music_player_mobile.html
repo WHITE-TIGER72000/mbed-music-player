@@ -1,0 +1,237 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="theme-color" content="#171923">
+<title>mbed 楽曲プレイヤー</title>
+<style>
+:root { color-scheme: dark; --bg:#11131a; --panel:#1c202b; --line:#343b4b; --text:#f4f6fb; --muted:#aab2c3; --accent:#77a7ff; }
+* { box-sizing:border-box; }
+body { margin:0; padding:18px; background:var(--bg); color:var(--text); font-family:system-ui,-apple-system,"Segoe UI",sans-serif; }
+main { max-width:900px; margin:0 auto; }
+h1 { font-size:clamp(1.35rem,5vw,2rem); margin:8px 0 6px; }
+.lead { color:var(--muted); margin:0 0 18px; line-height:1.6; }
+.panel { background:var(--panel); border:1px solid var(--line); border-radius:16px; padding:16px; margin:14px 0; }
+label { display:block; font-weight:650; margin-bottom:8px; }
+textarea { display:block; width:100%; min-height:260px; resize:vertical; padding:13px; border:1px solid var(--line); border-radius:10px; background:#0d1017; color:var(--text); font:14px/1.65 ui-monospace,SFMono-Regular,Consolas,monospace; }
+.controls { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:12px; }
+.control { min-width:0; }
+input[type=number] { width:100%; padding:10px; border-radius:9px; border:1px solid var(--line); background:#0d1017; color:var(--text); font-size:16px; }
+input[type=range] { width:100%; accent-color:var(--accent); }
+.buttons { display:flex; gap:10px; flex-wrap:wrap; margin-top:14px; }
+button { border:0; border-radius:11px; padding:13px 20px; font-size:16px; font-weight:700; cursor:pointer; }
+#play { background:var(--accent); color:#101827; flex:1; }
+#stop { background:#343b4b; color:var(--text); min-width:110px; }
+button:disabled { opacity:.45; cursor:not-allowed; }
+.status { min-height:1.5em; color:var(--muted); margin:12px 0 0; overflow-wrap:anywhere; }
+.progress { width:100%; height:9px; border-radius:99px; background:#0d1017; overflow:hidden; margin-top:12px; }
+#bar { height:100%; width:0%; background:var(--accent); transition:width .08s linear; }
+.help { color:var(--muted); font-size:13px; line-height:1.65; }
+code { color:#c8d8ff; }
+@media (max-width:560px) {
+ body { padding:12px; }
+ .panel { padding:13px; border-radius:13px; }
+ textarea { min-height:230px; font-size:13px; }
+ .controls { grid-template-columns:1fr 1fr; }
+ .buttons button { padding:13px 12px; }
+}
+</style>
+</head>
+<body>
+<main>
+  <h1>🎵 mbed 楽曲プレイヤー</h1>
+  <p class="lead">mbedの <code>play(音, 長さ);</code> を貼り付けて、スマホやPCで演奏を確認できます。</p>
+
+  <section class="panel">
+    <label for="score">演奏プログラム</label>
+    <textarea id="score" spellcheck="false">play(LA,_8);
+play(SO,_8);
+play(MI,_8);
+play(RE,_8);
+play(REST,_8);
+play(SOL,_8);
+play(LAL,_8);
+play(DO,_8);</textarea>
+    <div class="controls" style="margin-top:14px">
+      <div class="control">
+        <label for="bpm">テンポ（BPM）</label>
+        <input id="bpm" type="number" min="30" max="300" value="85" inputmode="numeric">
+      </div>
+      <div class="control">
+        <label for="volume">音量：<span id="volumeValue">8</span>%</label>
+        <input id="volume" type="range" min="1" max="30" value="8">
+      </div>
+    </div>
+    <div class="buttons">
+      <button id="play" type="button">▶ 再生</button>
+      <button id="stop" type="button" disabled>■ 停止</button>
+    </div>
+    <div class="progress" aria-label="再生進捗"><div id="bar"></div></div>
+    <p class="status" id="status" role="status">準備完了</p>
+  </section>
+
+  <section class="panel">
+    <strong>使い方・対応形式</strong>
+    <p class="help">通常音：DO / RE / MI / FA / SO / LA / SI<br>
+    シャープ：DOS / RES / FAS / SOS / LAS<br>
+    高い音：DOH / DOHS / REH / MIH / SOH<br>
+    低い音：SOL / REL / MIL / LAL / FAL<br>
+    休符：REST<br>
+    音の長さ：<code>_1</code>、<code>_2</code>、<code>_4</code>、<code>_8</code>、<code>_2h</code>、<code>_4h</code>、<code>_4to2</code>、<code>_4to4</code>、<code>_8to4</code>、<code>_8to2</code>、<code>_8to1</code>、<code>_8to4h</code>、<code>_8to8</code> など。</p>
+    <p class="help">※テンポ変更は、元の音の長さを基準に全体の再生速度を調整します。音色は電子ブザーに近い矩形波です。</p>
+  </section>
+</main>
+
+<script>
+const notes = {
+  REST: 0,
+  DO: .001912, DOS: .001804,
+  RE: .001703, RES: .001607,
+  MI: .001517, FA: .001432,
+  FAS: .001352, SO: .001276,
+  SOS: .001204, LA: .001137,
+  LAS: .001073, SI: .001013,
+  DOH: .000956, DOHS: .000902,
+  REH: .000851, MIH: .000759,
+  SOH: .000638, SOL: .002551,
+  REL: .003405, MIL: .003034,
+  LAL: .002273, FAL: .002864
+};
+
+const durations = {
+  _1:1411764, _1to1:2823528,
+  _2:705882, _2h:1058823,
+  _4:352941, _4h:529412,
+  _4to2:1235294, _4to4:705882,
+  _8:176471, _8to4:529412,
+  _8to2:882353, _8to1:1588235,
+  _8to4h:705883, _8to8:352941
+};
+
+let audioContext = null;
+let activeSources = [];
+let progressTimer = null;
+let playing = false;
+
+const scoreEl = document.getElementById("score");
+const statusEl = document.getElementById("status");
+const barEl = document.getElementById("bar");
+const playButton = document.getElementById("play");
+const stopButton = document.getElementById("stop");
+const volumeEl = document.getElementById("volume");
+const volumeValueEl = document.getElementById("volumeValue");
+
+volumeEl.addEventListener("input", () => {
+  volumeValueEl.textContent = volumeEl.value;
+});
+
+function stopSong(message = "停止しました") {
+  activeSources.forEach(source => {
+    try { source.stop(); } catch (e) {}
+  });
+  activeSources = [];
+  if (progressTimer !== null) {
+    clearInterval(progressTimer);
+    progressTimer = null;
+  }
+  playing = false;
+  playButton.disabled = false;
+  stopButton.disabled = true;
+  barEl.style.width = "0%";
+  statusEl.textContent = message;
+}
+
+function parseScore(code) {
+  const commandRegex = /play\s*\(\s*(\w+)\s*,\s*(\w+)\s*\)\s*;/g;
+  const commands = [...code.matchAll(commandRegex)];
+  if (commands.length === 0) {
+    throw new Error("play(音, 長さ); の形式が見つかりません。");
+  }
+
+  const sequence = [];
+  const errors = [];
+  for (const match of commands) {
+    const note = match[1];
+    const duration = match[2];
+    if (!(note in notes)) errors.push("未定義の音階: " + note);
+    if (!(duration in durations)) errors.push("未定義の音の長さ: " + duration);
+    if (note in notes && duration in durations) {
+      sequence.push({ note, duration, seconds: durations[duration] / 1000000 });
+    }
+  }
+  if (errors.length) throw new Error(errors.join(" / "));
+  return sequence;
+}
+
+async function playSong() {
+  stopSong("再生準備中…");
+  let sequence;
+  try {
+    sequence = parseScore(scoreEl.value);
+  } catch (error) {
+    statusEl.textContent = error.message;
+    return;
+  }
+
+  const bpm = Number(document.getElementById("bpm").value);
+  if (!Number.isFinite(bpm) || bpm < 30 || bpm > 300) {
+    statusEl.textContent = "BPMは30〜300の範囲で入力してください。";
+    return;
+  }
+
+  try {
+    if (!audioContext) audioContext = new (window.AudioContext || window.webkitAudioContext)();
+    await audioContext.resume();
+
+    const speedScale = 85 / bpm;
+    const totalSeconds = sequence.reduce((sum, item) => sum + item.seconds * speedScale, 0);
+    let startTime = audioContext.currentTime + 0.08;
+    const songStart = startTime;
+    const volume = Number(volumeEl.value) / 100;
+
+    for (const item of sequence) {
+      const seconds = item.seconds * speedScale;
+      const period = notes[item.note];
+
+      if (period !== 0) {
+        const oscillator = audioContext.createOscillator();
+        const gain = audioContext.createGain();
+        oscillator.type = "square";
+        oscillator.frequency.value = 1 / period;
+        gain.gain.setValueAtTime(0, startTime);
+        gain.gain.linearRampToValueAtTime(volume, startTime + Math.min(0.002, seconds / 4));
+        gain.gain.setValueAtTime(volume, Math.max(startTime + Math.min(0.002, seconds / 4), startTime + seconds - Math.min(0.003, seconds / 4)));
+        gain.gain.linearRampToValueAtTime(0, startTime + seconds);
+        oscillator.connect(gain);
+        gain.connect(audioContext.destination);
+        oscillator.start(startTime);
+        oscillator.stop(startTime + seconds);
+        activeSources.push(oscillator);
+      }
+      startTime += seconds;
+    }
+
+    playing = true;
+    playButton.disabled = true;
+    stopButton.disabled = false;
+    statusEl.textContent = "再生中…";
+    const endAt = songStart + totalSeconds;
+    progressTimer = setInterval(() => {
+      const ratio = Math.min(1, Math.max(0, (audioContext.currentTime - songStart) / totalSeconds));
+      barEl.style.width = (ratio * 100).toFixed(1) + "%";
+      if (audioContext.currentTime >= endAt) {
+        stopSong("再生完了");
+        barEl.style.width = "100%";
+      }
+    }, 80);
+  } catch (error) {
+    stopSong("音声を開始できませんでした。画面の再生ボタンをもう一度押してください。");
+  }
+}
+
+playButton.addEventListener("click", playSong);
+stopButton.addEventListener("click", () => stopSong());
+</script>
+</body>
+</html>
